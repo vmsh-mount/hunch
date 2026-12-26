@@ -8,11 +8,12 @@ permissions:
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: tests/run.sh
       - if: runner.os == 'macOS'
         run: TEST_BASH=/bin/bash tests/run.sh
