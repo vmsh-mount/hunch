@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+# hunch: save ideas from the terminal, as issues in a GitHub repo you choose.
+# https://github.com/vmsh-mount/hunch · MIT licence
+set -u
+
+VERSION="0.1.0"
+LABEL="hunch"
+DEFAULT_API="https://api.github.com"
+API="${HUNCH_API_URL:-$DEFAULT_API}"
+API="${API%/}"
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/hunch/config"
+
+die() { printf 'hunch: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+  cat <<'HELP'
+hunch: save ideas from the terminal, as issues in a GitHub repo you choose
+
+  hunch "Title"                   save an idea
+  hunch "Title" "Notes"           save an idea with notes
+  hunch list                      list what you've saved
+  hunch list --dropped            list what you've dropped
+  hunch show 4                    read one in full
+  hunch edit 4                    edit it in your editor
+  hunch edit 4 "Title"            change only the title
+  hunch edit 4 "Title" "Notes"    replace the title and notes
+  hunch drop 4                    remove it from the list
+  hunch restore 4                 bring it back
+  hunch setup [owner/repo]        choose the repo to save to
+  hunch help                      show this
+  hunch --version                 show the version
+
+To save a single word, use: hunch add "Word"
+HELP
+}
+
+valid_repo() { [[ "$1" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; }
+
+need_repo() {
+  REPO="${HUNCH_REPO:-}"
+  if [ -z "$REPO" ] && [ -f "$CONFIG" ]; then
+    REPO=$(sed -n 's/^repo=//p' "$CONFIG" | head -n 1)
+  fi
+  [ -n "$REPO" ] || die 'no repo chosen yet. Run: hunch setup owner/repo'
+  valid_repo "$REPO" || die "\"$REPO\" is not a repo name like owner/repo"
+}
+
+need_token() {
+  TOKEN="${HUNCH_TOKEN:-}"
+  # The gh sign-in is for github.com, so never send it to another server.
+  if [ -z "$TOKEN" ] && [ "$API" = "$DEFAULT_API" ]; then
+    TOKEN=$(gh auth token --hostname github.com 2>/dev/null)
+  fi
+  [ -n "$TOKEN" ] || die 'not signed in to GitHub. Run "gh auth login", or set HUNCH_TOKEN (see the README)'
+}
+
+# api METHOD PATH [JSON]: prints the response. Returns 4 for "not found", 1 for other errors.
+api() {
+  local out code
+  local args=(-sS --max-time 30 -X "$1" -w '\n%{http_code}' -H 'Accept: application/vnd.github+json')
+  [ -z "${3:-}" ] || args+=(--data-binary @-)
+  # The token goes through a file descriptor, so it never shows up in the process list.
+  out=$(printf '%s' "${3:-}" | curl "${args[@]}" \
+    -K <(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN") "$API/repos/$REPO$2") || return 1
+  code="${out##*$'\n'}"
+  out="${out%$'\n'*}"
+  case "$code" in
+    2*) printf '%s\n' "$out" ;;
+    404) return 4 ;;
+    *) printf 'hunch: GitHub said %s: ' "$code" >&2
+       printf '%s' "$out" | perl -MJSON::PP -0777 -ne 'my $d = eval { decode_json($_) }; print STDERR ref $d eq "HASH" ? $d->{message} : "no details"'
+       printf '\n' >&2
+       return 1 ;;
+  esac
+}
+
+# Turns key/value arguments into a JSON object. "labels" becomes a list.
+json() {
+  perl -MJSON::PP -e '
+    utf8::decode($_) for @ARGV;
+    my %h = @ARGV;
+    $h{labels} = [$h{labels}] if exists $h{labels};
+    print encode_json(\%h)' -- "$@"
+}
+
+need_number() {
+  case "${1:-}" in ''|*[!0-9]*) die 'which one? Give its number, e.g. 4 (run "hunch list" to see them)' ;; esac
+}
+
+# Prints the title, a blank line, then the notes. Refuses issues hunch didn't create.
+fetch() {
+  local out rc=0
+  out=$(api GET "/issues/$1") || rc=$?
+  [ "$rc" -ne 4 ] || die "there is no #$1 in $REPO"
+  [ "$rc" -eq 0 ] || exit 1
+  printf '%s' "$out" | LABEL="$LABEL" perl -MJSON::PP -0777 -ne '
+    my $d = decode_json($_);
+    unless (grep { $_->{name} eq $ENV{LABEL} } @{$d->{labels}}) {
+      print STDERR "hunch: #$d->{number} is an ordinary issue, not a hunch\n"; exit 1;
+    }
+    binmode STDOUT, ":utf8";
+    my $b = $d->{body} // "";
+    $b =~ s/[\x00-\x08\x0b-\x1f\x7f]//g; $b =~ s/\s+\z//;
+    print "$d->{title}\n", length $b ? "\n$b\n" : "";'
+}
+
+cmd_add() {
+  [ $# -le 2 ] || die 'put quotes around the title and the notes: hunch "Title" "Notes"'
+  [[ "${1:-}" =~ [^[:space:]] ]] || die 'the title cannot be empty'
+  need_repo; need_token
+  local out rc=0
+  out=$(api POST /issues "$(json title "$1" body "${2:-}" labels "$LABEL")") || rc=$?
+  [ "$rc" -ne 4 ] || die "can't find $REPO, or your token has no access to it"
+  [ "$rc" -eq 0 ] || exit 1
+  printf '%s' "$out" | LABEL="$LABEL" perl -MJSON::PP -0777 -ne '
+    my $d = decode_json($_);
+    print "saved #$d->{number}\n";
+    # GitHub silently ignores labels from people without write access.
+    unless (grep { $_->{name} eq $ENV{LABEL} } @{$d->{labels}}) {
+      print STDERR "hunch: it was saved without the \"$ENV{LABEL}\" label, so it will not be listed. You need write access to the repo.\n"; exit 1;
+    }'
+}
+
+cmd_list() {
+  local state=open page=1 out rc count total=0
+  case "${1:-}" in '') ;; --dropped) state=closed ;; *) die 'usage: hunch list [--dropped]' ;; esac
+  need_repo; need_token
+  while :; do
+    rc=0
+    out=$(api GET "/issues?labels=$LABEL&state=$state&per_page=100&page=$page") || rc=$?
+    [ "$rc" -ne 4 ] || die "can't find $REPO, or your token has no access to it"
+    [ "$rc" -eq 0 ] || exit 1
+    printf '%s' "$out" | perl -MJSON::PP -0777 -ne '
+      binmode STDOUT, ":utf8";
+      for (@{decode_json($_)}) {
+        next if $_->{pull_request};
+        printf "#%-4s %s%s\n", $_->{number}, $_->{title}, ($_->{body} // "") =~ /\S/ ? "  [+ notes]" : "";
+      }'
+    count=$(printf '%s' "$out" | perl -MJSON::PP -0777 -ne 'print scalar @{decode_json($_)}')
+    total=$((total + count))
+    [ "$count" -eq 100 ] || break
+    page=$((page + 1))
+  done
+  [ "$total" -gt 0 ] || echo 'nothing here yet'
+}
+
+cmd_show() { need_number "${1:-}"; need_repo; need_token; fetch "$1"; }
+
+cmd_edit() {
+  need_number "${1:-}"
+  [ $# -le 3 ] || die 'put quotes around the title and the notes: hunch edit 4 "Title" "Notes"'
+  if [ $# -ge 2 ]; then [[ "$2" =~ [^[:space:]] ]] || die 'the title cannot be empty'; fi
+  need_repo; need_token
+  local before payload editor tmp=''
+  before=$(fetch "$1") || exit 1
+  if [ $# -eq 2 ]; then
+    payload=$(json title "$2")
+  elif [ $# -eq 3 ]; then
+    payload=$(json title "$2" body "$3")
+  else
+    editor="${VISUAL:-${EDITOR:-}}"
+    if [ -z "$editor" ]; then if command -v nano >/dev/null; then editor=nano; else editor=vi; fi; fi
+    tmp=$(mktemp "${TMPDIR:-/tmp}/hunch-$1.XXXXXX") || exit 1
+    printf '%s\n' "$before" > "$tmp"
+    # eval, so that editors with options work, such as "code --wait".
+    eval "$editor \"\$tmp\"" || { rm -f "$tmp"; die 'the editor failed, so nothing changed'; }
+    if [ "$(cat "$tmp")" = "$before" ]; then rm -f "$tmp"; echo 'nothing changed'; return; fi
+    # The first line is the title. Everything after it is the notes.
+    payload=$(perl -MJSON::PP -0777 -ne '
+      utf8::decode($_); s/\A\s+//; s/\s+\z//;
+      my ($t, $b) = split /\n/, $_, 2;
+      exit 1 unless defined $t && length $t;
+      $b //= ""; $b =~ s/\A\s*\n//;
+      print encode_json({title => $t, body => $b})' "$tmp")
+    [ -n "$payload" ] || { rm -f "$tmp"; die 'the file was empty, so nothing changed'; }
+  fi
+  if api PATCH "/issues/$1" "$payload" > /dev/null; then
+    [ -z "$tmp" ] || rm -f "$tmp"
+    echo "updated #$1"
+  else
+    [ -z "$tmp" ] || die "not saved. Your text is still in $tmp"
+    die 'not saved'
+  fi
+}
+
+cmd_drop() {
+  need_number "${1:-}"; need_repo; need_token
+  local text
+  text=$(fetch "$1") || exit 1
+  # Closing can be undone. Deleting can't, and GitHub only lets repo admins do it.
+  api PATCH "/issues/$1" '{"state":"closed","state_reason":"not_planned"}' > /dev/null || die 'not dropped'
+  echo "dropped #$1: ${text%%$'\n'*}"
+  echo "to undo: hunch restore $1"
+}
+
+cmd_restore() {
+  need_number "${1:-}"; need_repo; need_token
+  fetch "$1" > /dev/null || exit 1
+  api PATCH "/issues/$1" '{"state":"open"}' > /dev/null || die 'not restored'
+  echo "restored #$1"
+}
+
+cmd_setup() {
+  local out rc=0 info answer
+  REPO="${1:-}"
+  if [ -z "$REPO" ]; then
+    [ -t 0 ] || die 'usage: hunch setup owner/repo'
+    printf 'Which GitHub repo should hold your ideas (owner/repo)? '
+    read -r REPO
+  fi
+  valid_repo "$REPO" || die "\"$REPO\" is not a repo name like owner/repo"
+  need_token
+  out=$(api GET "") || rc=$?
+  [ "$rc" -ne 4 ] || die "can't find $REPO, or your token has no access to it. To create it: gh repo create $REPO --private"
+  [ "$rc" -eq 0 ] || exit 1
+  info=$(printf '%s' "$out" | perl -MJSON::PP -0777 -ne '
+    my $d = decode_json($_);
+    print $d->{archived} ? "archived" : !$d->{has_issues} ? "noissues" : $d->{private} ? "private" : "public"')
+  case "$info" in
+    archived) die "$REPO is archived, so nothing can be saved to it" ;;
+    noissues) die "issues are turned off in $REPO. Turn them on in the repo's settings" ;;
+    private) ;;
+    *) echo "$REPO is public: anyone on the internet can read what you save there."
+       if [ "${2:-}" != --public ]; then
+         [ -t 0 ] || die "to use it anyway: hunch setup $REPO --public"
+         printf 'Use it anyway? [y/N] '
+         read -r answer
+         case "$answer" in y|Y|yes) ;; *) die 'nothing changed' ;; esac
+       fi ;;
+  esac
+  rc=0
+  api GET "/labels/$LABEL" > /dev/null || rc=$?
+  if [ "$rc" -eq 4 ]; then
+    api POST /labels "$(json name "$LABEL" color c9a27e description 'Saved from the terminal with hunch')" > /dev/null ||
+      die "can't write to $REPO. You need write access, and a token that can write issues"
+  elif [ "$rc" -ne 0 ]; then exit 1; fi
+  mkdir -p "$(dirname "$CONFIG")" && printf 'repo=%s\n' "$REPO" > "$CONFIG" || die "couldn't write $CONFIG"
+  echo "ideas will be saved to $REPO"
+  [ -z "${HUNCH_REPO:-}" ] || echo "note: HUNCH_REPO is set to $HUNCH_REPO and takes priority"
+}
+
+for tool in curl perl; do command -v "$tool" > /dev/null || die "$tool is needed but not installed"; done
+
+case "${1:-}" in
+  ''|help|-h|--help) usage ;;
+  --version|-v) echo "hunch $VERSION" ;;
+  add|list|show|edit|drop|restore|setup) cmd="cmd_$1"; shift; "$cmd" "$@" ;;
+  -*) die "unknown option $1 (see: hunch help)" ;;
+  *[[:space:]]*) cmd_add "$@" ;;
+  # A single word is more likely a typo or missing quotes than an idea.
+  *) die "\"$1\" is not a command. To save it as an idea: hunch add \"$*\"" ;;
+esac
