@@ -67,7 +67,7 @@ class Handler(BaseHTTPRequestHandler):
         if not found:
             return self.reply(404, {"message": "Not Found"})
         if self.command == "PATCH":
-            if data.get("title") == "reject me":
+            if "reject me" in (data.get("title"), data.get("body")):
                 return self.reply(422, {"message": "Validation Failed"})
             found[0].update(data)
         return self.reply(200, found[0])

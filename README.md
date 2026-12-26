@@ -41,6 +41,9 @@ Hunch warns you first if the repo is public.
 |---|---|
 | `hunch "Title"` | Save an idea |
 | `hunch "Title" "Notes"` | Save an idea with notes |
+| `hunch add` | Write a new idea in your editor |
+| `hunch note 4 "More"` | Add to an idea's notes, keeping what's there |
+| `hunch note 4` | Write the addition in your editor |
 | `hunch list` | List what you've saved |
 | `hunch list --dropped` | List what you've dropped |
 | `hunch show 4` | Read one in full |
@@ -52,6 +55,7 @@ Hunch warns you first if the repo is public.
 | `hunch help` | Show all of these |
 
 - **One-word ideas** need `hunch add "Teapots"`, so that a typo like `hunch lst` isn't saved as an idea.
+- **The editor** is nano unless you choose another (see [Settings](#settings)). In nano, save with Ctrl+O then Enter, and exit with Ctrl+X.
 - **Dropping** closes the issue, so nothing is lost. To erase one for good, delete the issue on GitHub.
 - **New ideas** can take a few seconds to appear in the list.
 - **Your other issues are safe.** Hunch labels what it saves `hunch`, and won't show or change anything without that label.
@@ -71,7 +75,7 @@ export HUNCH_TOKEN="github_pat_..."
 | `HUNCH_TOKEN` | GitHub token to use instead of the `gh` sign-in |
 | `HUNCH_REPO` | Repo to use instead of the one chosen in setup |
 | `HUNCH_API_URL` | API address for GitHub Enterprise, such as `https://github.example.com/api/v3`. Needs `HUNCH_TOKEN` |
-| `VISUAL`, `EDITOR` | Editor for `hunch edit`, such as `code --wait`. Without one, it uses nano |
+| `VISUAL`, `EDITOR` | Editor to use, such as `code --wait`. Without one, it uses nano |
 
 The chosen repo is stored in `~/.config/hunch/config`.
 

@@ -73,13 +73,41 @@ same 'no temp files left' '' "$(find "$tmp" -name 'hunch-*')"
 editor 'echo "reject me" > "$1"'; check 'editor: text kept if not saved' 1 'still in' hunch edit 2
 same 'kept file has the text' 'reject me' "$(cat "$tmp"/hunch-2.*)"
 
+unset EDITOR
+check 'note: first one' 0 'added to #3: Teapots' hunch note 3 'one — é'
+same 'note: first one saved' $'Teapots\n\none — é' "$(hunch show 3)"
+check 'note: appends' 0 'added to #3' hunch note 3 $'two\n\n- "three"'
+same 'note: earlier notes kept' $'Teapots\n\none — é\n\ntwo\n\n- "three"' "$(hunch show 3)"
+check 'note: blank' 1 'cannot be empty' hunch note 3 ' '
+check 'note: missing quotes' 1 'put quotes' hunch note 3 a b
+# shellcheck disable=SC2016
+editor 'printf "from editor\n" > "$1"'
+check 'note: in editor' 0 'added to #3' hunch note 3
+same 'note: editor text appended' $'Teapots\n\none — é\n\ntwo\n\n- "three"\n\nfrom editor' "$(hunch show 3)"
+# shellcheck disable=SC2016
+editor 'printf "reject me" > "$1"'
+check 'note: text kept if not saved' 1 'still in' hunch note 4
+editor 'true'; check 'note: editor left blank' 0 'nothing added' hunch note 3
+# shellcheck disable=SC2016
+editor 'printf "Written title\n\nand notes\n" > "$1"'
+check 'add: in editor' 0 'saved #5' hunch add
+same 'add: editor text saved' $'Written title\n\nand notes' "$(hunch show 5)"
+HUNCH_REPO=me/none check 'add: text kept if not saved' 1 'still in' hunch add
+editor 'true'; check 'add: editor left blank' 1 'nothing was saved' hunch add
+# With no EDITOR set, it opens nano.
+mkdir "$tmp/bin"; cp "$tmp/ed" "$tmp/bin/nano"; unset EDITOR
+# shellcheck disable=SC2016
+printf '#!/bin/sh\necho "via nano" > "$1"\n' > "$tmp/bin/nano"
+PATH="$tmp/bin:$PATH" check 'nano is the default' 0 'saved #6' hunch add
+same 'nano text saved' 'via nano' "$(hunch show 6)"
+
 check 'drop' 0 'dropped #3: Teapots' hunch drop 3
 check 'dropped list' 0 'Teapots' hunch list --dropped
 same 'gone from list' '' "$(hunch list | grep Teapots)"
 check 'restore' 0 'restored #3' hunch restore 3
 check 'back in list' 0 'Teapots' hunch list
 
-for c in show edit drop restore; do
+for c in show note edit drop restore; do
   check "$c: ordinary issue" 1 'ordinary issue' hunch "$c" 1
   check "$c: missing" 1 'there is no #99' hunch "$c" 99
   check "$c: no number" 1 'which one' hunch "$c"
