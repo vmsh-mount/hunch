@@ -7,6 +7,7 @@ python3 tests/fake_github.py > "$tmp/port" &
 server=$!
 trap 'kill $server 2>/dev/null; rm -rf "$tmp"' EXIT
 for _ in $(seq 50); do [ -s "$tmp/port" ] && break; sleep 0.1; done
+[ -s "$tmp/port" ] || { echo 'the stand-in server did not start'; exit 1; }
 
 HUNCH_API_URL="http://127.0.0.1:$(cat "$tmp/port")"
 export HUNCH_API_URL HUNCH_TOKEN=good XDG_CONFIG_HOME="$tmp/config" TMPDIR="$tmp" no_proxy=127.0.0.1

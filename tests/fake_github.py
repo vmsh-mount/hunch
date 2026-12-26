@@ -1,6 +1,7 @@
 """A tiny in-memory stand-in for the parts of GitHub's API that hunch uses."""
-import json, re, sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import json, re
+from http.server import BaseHTTPRequestHandler
+from socketserver import TCPServer
 from urllib.parse import parse_qs, urlparse
 
 REPOS = {
@@ -74,6 +75,7 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = do_PATCH = handle_any
 
 
-server = HTTPServer(("127.0.0.1", 0), Handler)
-print(server.server_port, flush=True)
+# Not HTTPServer: it looks up the host name at startup, which can take many seconds on a Mac.
+server = TCPServer(("127.0.0.1", 0), Handler)
+print(server.server_address[1], flush=True)
 server.serve_forever()
